@@ -1,37 +1,96 @@
 #!/bin/bash
-#Actualizamos la lista de paquetes
-echo "Actualizando el sistema ------------------------------------------------ "
+
+# --- 1. Instalación de paquetes y dependencias ---
+echo "Actualizando e instalando Python, Pip y Nginx -------------------------------------------"
 apt-get update
+apt-get install -y python3-pip python3-dev nginx git
 
-#Instalamos BIND9
-echo "Instalando bind9 ------------------------------------------------ "
-apt-get install -y bind9 bind9utils bind9-doc
+echo "Instalando Pipenv y Dotenv -------------------------------------------"
+pip3 install pipenv python-dotenv
 
-#Aplicar la configuracion para siempre usar el iPv4
-echo "Aplicando configuracion para siempre usar iPv4 ------------------------------------------------ "
-cp /vagrant/config/named /etc/default/named
+# --- 2. Preparación del Directorio de la App ---
+echo "Configurando directorio /var/www/app -------------------------------------------"
+# Es vital crear la carpeta antes de cambiar permisos
+mkdir -p /var/www/app
 
-#Configurar la opciones de BIND9
-echo "Configurando opciones de BIND9 ------------------------------------------------ "
-cp /vagrant/config/named.conf.options /etc/bind/
+# Asignamos el dueño 'vagrant' (para que puedas editar) y grupo 'www-data' (para Nginx)
+chown -R vagrant:www-data /var/www/app
+chmod -R 775 /var/www/app
 
-#Configurar las zonas locales
-echo "Configurando zonas locales ------------------------------------------------ "
-cp /vagrant/config/named.conf.local /etc/bind/
+# --- 3. Creación de Archivos de la Aplicación (PoC) ---
+echo "Generando archivos de código Python (PoC) -------------------------------------------"
 
-#Creadno el fichero de la zona directa
-echo "Creando el fichero de zona directa ------------------------------------------------ "
-cp /vagrant/config/mluna.test.dns /var/lib/bind/
+# Creamos application.py
+cat <<EOF > /var/www/app/application.py
+from flask import Flask
+app = Flask(__name__)
 
-#Creacion del fichera de la zona inversa
-echo "Copiando fichero de zona inversa ------------------------------------------------ "
-cp /vagrant/config/mluna.test.rev /var/lib/bind/
+@app.route('/')
+def index():
+    return '<h1>App desplegada</h1>'
+EOF
 
+# Creamos wsgi.py (Punto de entrada)
+cat <<EOF > /var/www/app/wsgi.py
+from application import app
 
-# Instalación de tomcat y maven
-echo "Instalando tomcat y maven ------------------------------------------------ "
-apt-get install -y default-jdk tomcat9 tomcat9-admin maven
+if __name__ == '__main__':
+   app.run(debug=False)
+EOF
 
-#Copiando la web estatica
-echo "Copiando la web estatica ------------------------------------------------ "
-sudo cp -r /vagrant/config/tomcat-html /var/lib/tomcat9/webapps/
+# Creamos el archivo de variables de entorno .env
+echo "FLASK_APP=wsgi.py" > /var/www/app/.env
+echo "FLASK_ENV=production" >> /var/www/app/.env
+
+# --- 4. Instalación del Entorno Virtual ---
+echo "Instalando Flask y Gunicorn en entorno virtual -------------------------------------------"
+# Ejecutamos como usuario 'vagrant' para que el entorno virtual le pertenezca a él
+su - vagrant -c "cd /var/www/app && pipenv install flask gunicorn"
+
+# --- 5. Configuración del Servicio Systemd (Gunicorn) ---
+echo "Creando servicio systemd para Gunicorn -------------------------------------------"
+# Creamos el archivo de servicio que conecta el socket
+cat <<EOF > /etc/systemd/system/flask_app.service
+[Unit]
+Description=flask app service - App con flask y Gunicorn
+After=network.target
+
+[Service]
+User=vagrant
+Group=www-data
+WorkingDirectory=/var/www/app
+Environment="PATH=/usr/local/bin"
+# Usamos 'pipenv run' para usar las librerías del entorno virtual automáticamente
+ExecStart=/usr/local/bin/pipenv run gunicorn --workers 3 --bind unix:/var/www/app/app.sock wsgi:app
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Recargamos demonios y arrancamos el servicio
+systemctl daemon-reload
+systemctl start flask_app
+systemctl enable flask_app
+
+# --- 6. Configuración de Nginx ---
+echo "Configurando Proxy Inverso Nginx -------------------------------------------"
+cat <<EOF > /etc/nginx/sites-available/app.conf
+server {
+  listen 80;
+  server_name app.izv www.app.izv 192.168.56.8;
+
+  access_log /var/log/nginx/app.access.log;
+  error_log /var/log/nginx/app.error.log;
+
+  location / {
+    include proxy_params;
+    # Redirigimos al socket creado por Gunicorn
+    proxy_pass http://unix:/var/www/app/app.sock;
+  }
+}
+EOF
+
+# Enlace simbólico y limpieza de default
+rm -f /etc/nginx/sites-enabled/default
+ln -sf /etc/nginx/sites-available/app.conf /etc/nginx/sites-enabled/
+systemctl restart nginx

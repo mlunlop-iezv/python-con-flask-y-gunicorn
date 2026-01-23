@@ -1,128 +1,126 @@
-# Práctica: Servidor de Aplicaciones Tomcat y Maven
+# Práctica: Despliegue de Aplicaciones Python con Flask, Gunicorn y Nginx
 
 > Mario Luna López 2ºDAW_B
 
-**Repositorio:** *[github.com/mlunlop-iezv/tomcat-y-maven](https://github.com/mlunlop-iezv/tomcat-y-maven)*
+**Repositorio:** *[github.com/mlunlop-iezv/python-con-flask-y-gunicorn](https://github.com/mlunlop-iezv/python-con-flask-y-gunicorn)*
 
 ---
 
 ## 1. Introducción
 
-En esta práctica instalaremos el servidor de aplicaciones **Apache Tomcat** en una máquina virtual gestionada con Vagrant y utilizaremos **Maven** para el despliegue de aplicaciones Java.
+En esta práctica vamos a configurar un entorno de producción profesional para aplicaciones **Python**. A diferencia de los servidores tradicionales, en Python utilizaremos la arquitectura estándar WSGI, empleando:
+* **Flask:** Micro-framework para el desarrollo de la aplicación.
+* **Gunicorn:** Servidor de aplicaciones WSGI que ejecutará el código Python.
+* **Nginx:** Servidor web que actuará como **Proxy Inverso** y servirá los archivos estáticos.
+* **Pipenv:** Para la gestión moderna de entornos virtuales y dependencias.
 
 * ### Configuración del Vagrantfile
 
-Mantenemos la configuración de red privada con la IP estática **192.168.56.8** para acceder a los servicios desde el navegador del anfitrión.
-
-* ### Preparación de archivos de la práctica
-
-He creado una carpeta `config/` donde he depositado los archivos entregados por el profesor:
-* `tomcat1.war`: Aplicación de prueba.
-* `context.xml`: Permisos de acceso.
-* `tomcat-users.xml`: Definición de usuarios y roles.
+Hemos actualizado el `Vagrantfile` para adaptar la máquina virtual al nuevo entorno. Mantenemos la IP estática **192.168.56.8** para facilitar el acceso, pero hemos añadido redirección de puertos para pruebas:
+* Puerto 80 (Guest) -> 8080 (Host): Para acceso vía Nginx.
+* Puerto 5000 (Guest) -> 5000 (Host): Para pruebas directas contra Gunicorn.
 
 ## 2. Instalación del Entorno
 
 * ### Automatización en bootstrap.sh
 
-Actualizamos el script de aprovisionamiento para que instale automáticamente el JDK, el servidor Tomcat y Maven.
-```bash
-# Instalación de tomcat y maven
-echo "Instalando tomcat y maven ------------------------------------------------ "
-apt-get install -y default-jdk tomcat9 tomcat9-admin mavenvar
-
-```
-
-* ### Verificación de Java y Tomcat
-
-Tras ejecutar `vagrant up`, comprobamos que el servicio está activo:
-
-`systemctl status tomcat9`
-
-<img src="/doc/img/tomcatStatus.png" />
-
-## 3. Configuración de Servidor
-
-* ### Gestión de Usuarios (tomcat-users.xml)
-
-Para poder usar la aplicación web "Manager", necesitamos definir un usuario con los roles `manager-gui` y `admin-gui`. Usamos el archivo proporcionado:
-```bash
-sudocp /vagrant/config/tomcat-users.xml /etc/tomcat9/tomcat-users.xml
-
-```
-
-* ### Acceso Externo (context.xml)
-
-En Debian, las aplicaciones de administración están en /usr/share/
-```bash
-sudo cp /vagrant/config/context.xml /usr/share/tomcat9-admin/manager/META-INF/context.xml
-sudo cp /vagrant/config/context.xml /usr/share/tomcat9-admin/host-manager/META-INF/context.xml
-```
-
-Reiniciamos el servicio
-```bash
-sudo systemctl restart tomcat9
-```
-
-## 4. Despliegue de Aplicaciones
-
-* ### Despliegue de tomcat1.war (Manager App)
-
-Accedemos a http://192.168.56.8:8080/manager/html. Subimos el archivo tomcat1.war y verificamos su ejecución.
-
-<img src="/doc/img/despliegueOk.png" />
-
-* ### Despliegue de Web Estática (tomcat-html.zip)
-
-Además de aplicaciones Java complejas, Tomcat puede servir páginas web estáticas. Hemos descomprimido el archivo tomcat-html.zip y copiado la carpeta resultante al directorio de aplicaciones de Tomcat.
+Para cumplir con el requisito de **despliegue automatizado**, he reescrito el script de aprovisionamiento (`bootstrap.sh`). Ahora se encarga de instalar Python3, Pip, Nginx y configurar los permisos necesarios en `/var/www/app`.
 
 ```bash
-# Comando añadido al bootstrap.sh o ejecutado manualmente
-# Suponiendo que hemos descomprimido el zip en config/tomcat-html
-sudo cp -r /vagrant/config/tomcat-html /var/lib/tomcat9/webapps/
+# Fragmento del script de automatización
+echo "Instalando dependencias de Python y Nginx..."
+apt-get install -y python3-pip python3-dev nginx git
+pip3 install pipenv python-dotenv
+
+# Configuración de permisos para el usuario vagrant y el grupo www-data
+chown -R vagrant:www-data /var/www/app
+chmod -R 775 /var/www/app
 ```
 
-Podemos verificar que funciona accediendo a http://192.168.56.8:8080/tomcat-html.
+### Verificación del Servicio
 
-<img src="/doc/img/webEstatica.png" />
-
-## 5. Despliegue de "Rock Paper Scissors"
-
-Siguiendo las instrucciones encontradas en la web estática desplegada anteriormente ("Tarea"), procedemos a desplegar una segunda aplicación real obtenida de GitHub.
-
-* ### Clonado y preparación
-
-Clonamos el repositorio y cambiamos a la rama patch-1 tal como se indica:
+Tras ejecutar vagrant up, el script configura automáticamente Systemd. Comprobamos que el servicio de nuestra aplicación (flask_app.service) está activo y corriendo:
 
 ```bash
-git clone https://github.com/cameronmcnz/rock-paper-scissors.git
-cd rock-paper-scissors
-git checkout patch-1
+systemctl status flask_app
 ```
 
-* ### Configuración del pom.xml
+<img src="doc/img/flaskServiceStatus.png"/>
 
-Editamos el pom.xml de la aplicación descargada para añadir el plugin de despliegue tomcat7-maven-plugin, configurando las credenciales de nuestro servidor y la ruta de despliegue /juego.
+3. Configuración del Servidor de Aplicaciones (Gunicorn)
+En lugar de ejecutar Python manualmente, hemos creado un servicio de sistema. El script genera dinámicamente el archivo /etc/systemd/system/flask_app.service.
 
-```xml
-<plugins>
- <plugin>
-    <groupId>org.apache.tomcat.maven</groupId>
-    <artifactId>tomcat7-maven-plugin</artifactId>
-    <version>2.2</version>
-    <configuration>
-    <url>http://192.168.56.8:8080/manager/text</url>
-    <server>TomcatServer</server>
-    <path>/juego</path>
-    <username>deploy</username>
-    <password>1234</password>
-    </configuration>
- </plugin>
-</plugins>
+Lo más destacado es el uso de un Socket Unix (app.sock) para comunicarse con Nginx, lo cual es más seguro y rápido que usar puertos TCP abiertos.
+
+```ini
+[Service]
+User=vagrant
+Group=www-data
+WorkingDirectory=/var/www/app
+Environment="PATH=/usr/local/bin"
+# Ejecución mediante Pipenv apuntando al socket
+ExecStart=/usr/local/bin/pipenv run gunicorn --workers 3 --bind unix:/var/www/app/app.sock wsgi:app
 ```
 
-* ### Despliegue y Verificación
+## 4. Configuración del Proxy Inverso (Nginx)
 
-Ejecutamos mvn tomcat7:deploy desde la carpeta del proyecto. Tras el mensaje de éxito, accedemos a http://192.168.56.8:8080/juego.
+Nginx se ha configurado para escuchar en el puerto 80 e interceptar las peticiones al dominio app.izv.
 
-<img src="/doc/img/juego.png"/>
+### Bloque de Servidor (Nginx)
+
+El archivo de configuración /etc/nginx/sites-available/app.conf redirige el tráfico hacia el socket creado por Gunicorn:
+
+```bash
+server {
+    listen 80;
+    server_name app.izv www.app.izv 192.168.56.8;
+
+    location / {
+        include proxy_params;
+        proxy_pass http://unix:/var/www/app/app.sock;
+    }
+}
+```
+
+### Comprobación de funcionamiento
+
+Tras configurar el archivo hosts en la máquina anfitriona (192.168.56.8 app.izv), accedemos al navegador para ver la Prueba de Concepto (PoC):
+
+<img src="doc/img/flaskPoC.png"/>
+
+## 5. Tarea de Ampliación: Azure Repository
+
+Para completar la práctica, sustituimos la aplicación básica por un proyecto real alojado en GitHub (Microsoft Azure Samples).
+
+### Pasos realizados manualmente en la máquina:
+
+ 1. Limpiamos el directorio de la app y clonamos el repositorio.
+
+ 2. Instalamos las dependencias del requirements.txt.
+
+```bash
+# Ir a la carpeta de webs
+cd /var/www
+
+# Borrar la app básica actual
+sudo rm -rf app
+
+# Clonar el repositorio de Azure
+sudo git clone https://github.com/Azure-Samples/msdocs-python-flask-webapp-quickstart app
+
+# Ajustar permisos para que tu usuario pueda instalar cosas
+sudo chown -R vagrant:www-data app
+
+# Entrar en la carpeta
+cd app
+
+# Instalar las dependencias del nuevo proyecto
+pipenv install -r requirements.txt
+
+# Reiniciar el servicio para que cargue la nueva web
+sudo systemctl restart flask_app
+```
+
+Resultado final con la aplicación externa funcionando:
+
+<img src="doc/img/azureApp.png"/>
